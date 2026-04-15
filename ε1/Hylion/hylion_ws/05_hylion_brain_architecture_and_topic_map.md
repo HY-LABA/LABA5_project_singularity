@@ -274,7 +274,8 @@ flowchart TB
 2. action.schema.json 단일 검증 연결 (reply_text 포함)
 3. ROS2 토픽으로 action_json 발행
 4. SmolVLA/BHL/Camera는 로그 기반 스텁 노드부터 연결
-5. 이후 실제 제어 로직 탑재
+5. SmolVLA 수집 스키마(shared/schemas/smolvla_episode.schema.json) 연결
+6. 이후 실제 제어 로직 탑재
 
 ---
 

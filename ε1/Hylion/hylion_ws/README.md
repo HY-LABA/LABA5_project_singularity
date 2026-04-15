@@ -26,6 +26,9 @@ hylion_ws/
 │   ├── 03_scenario.md                         ← 시연 시나리오 (총 4분)
 │   ├── 04_LEROBOT_ACT_JSON_MAPPING.md         ← LeRobot ACT ↔ HYlion JSON 매핑 가이드
 │   ├── 05_hylion_action_schema_v1.0.md        ← (비어 있음 — 작성 예정)
+│   ├── 06_smolvla_collection_schema.md        ← SmolVLA 수집용 에피소드 스키마
+│   ├── shared/schemas/smolvla_session.schema.json ← SmolVLA 세션 메타데이터 스키마
+│   ├── shared/schemas/smolvla_episode.schema.json  ← SmolVLA 에피소드 스키마
 │   ├── HYlio_JSON_Action_Schema (v1.0).json   ← JSON 액션 스키마 정의 (v1.0)
 │   └── HYlion_JSON_액션_스키마_v1.0.docx     ← JSON 액션 스키마 정의 Word 버전
 │
@@ -40,6 +43,11 @@ hylion_ws/
 │   ├── hylion_brain_test.py← Brain 로직 초기 버전 (Schema v1.0, 레거시)
 │   ├── hylion_perception.py← YOLO 감지 + 카메라→로봇 좌표 변환 유틸리티
 │   └── hylion_soarm.py     ← SO-ARM 제어 유틸리티 (ACT 추론 stub, IK stub)
+
+├── 📦 스키마
+│   └── shared/schemas/
+│       ├── action.schema.json
+│       └── smolvla_episode.schema.json
 │
 └── 📦 ROS2 패키지
     └── src/
