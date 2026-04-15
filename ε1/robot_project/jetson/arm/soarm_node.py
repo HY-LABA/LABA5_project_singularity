@@ -5,7 +5,7 @@ from rclpy.node import Node
 from std_msgs.msg import String
 import json
 
-from hylion_soarm import call_lerobot_act_model, apply_inverse_kinematics
+from hylion_soarm import apply_inverse_kinematics
 
 
 class SoArmNode(Node):
@@ -23,60 +23,111 @@ class SoArmNode(Node):
     def action_json_callback(self, msg):
         try:
             action_json = json.loads(msg.data)
-            self.get_logger().info(f'Received action_json: intent={action_json.get("intent")}, target={action_json.get("target_object")}')
+            intent = self._get_intent(action_json)
+            target_object = self._get_target_object(action_json)
+            requires_smolvla = bool(action_json.get("requires_smolvla", False))
+            self.get_logger().info(
+                f'Received action_json: intent={intent}, target={target_object}, requires_smolvla={requires_smolvla}')
 
-            intent = action_json.get("intent")
             if intent != "pick_place":
                 self.get_logger().info('Ignoring non-pick_place intent')
-                return  # Only handle pick_place
+                return
 
-            motion_cmd = action_json.get("motion_cmd", {})
-            so_arm_control = motion_cmd.get("so_arm_control", {})
+            if not action_json.get("safety_allowed", True) or action_json.get("state_current") == "EMERGENCY":
+                self.get_logger().warning('Safety blocked or EMERGENCY state; publishing stop command')
+                self.soarm_cmd_pub.publish(String(data=json.dumps({
+                    "type": "stop",
+                    "reason": "safety_blocked",
+                    "action_id": action_json.get("action_id", "unknown"),
+                    "target_object": target_object,
+                })))
+                return
 
-            # Generate SO-ARM command
-            command = self.generate_soarm_command(so_arm_control, action_json)
+            command = self.generate_soarm_command(action_json)
 
             if command:
                 json_str = json.dumps(command)
                 self.soarm_cmd_pub.publish(String(data=json_str))
-                self.get_logger().info(f'Published SO-ARM command: {so_arm_control.get("method")}')
+                self.get_logger().info(f'Published SO-ARM command: {command.get("type")}')
 
         except json.JSONDecodeError:
             self.get_logger().error('Failed to parse action JSON')
 
-    def generate_soarm_command(self, so_arm_control, action_json):
-        method = so_arm_control.get("method")
+    def _get_intent(self, action_json):
+        intent = action_json.get("intent")
+        if isinstance(intent, dict):
+            return intent.get("type") or intent.get("name") or "unknown"
+        if isinstance(intent, str):
+            return intent
+        if action_json.get("action"):
+            return action_json.get("action")
+        if action_json.get("behavior"):
+            return action_json.get("behavior")
+        return "unknown"
 
-        if method == "act_sequence":
-            act_output = so_arm_control.get("act_output")
-            if act_output:
-                return {
-                    "type": "act_sequence",
-                    "action_sequence": act_output["predicted_action_sequence"],
-                    "num_steps": act_output["num_steps"],
-                    "step_duration_ms": act_output["step_duration_ms"]
-                }
+    def _get_target_object(self, action_json):
+        target_object = action_json.get("target_object")
+        if target_object:
+            return target_object
+        intent = action_json.get("intent")
+        if isinstance(intent, dict):
+            return intent.get("target_object") or "unknown"
+        return action_json.get("object") or "unknown"
 
-        elif method == "inverse_kinematics":
-            ik_target = so_arm_control.get("ik_target")
-            if ik_target:
+    def _get_so_arm_control(self, action_json):
+        motion_cmd = action_json.get("motion_cmd", {})
+        if isinstance(motion_cmd, dict):
+            so_arm_control = motion_cmd.get("so_arm_control")
+            if isinstance(so_arm_control, dict):
+                return so_arm_control
+
+        so_arm_control = action_json.get("so_arm_control")
+        if isinstance(so_arm_control, dict):
+            return so_arm_control
+
+        return {}
+
+    def generate_soarm_command(self, action_json):
+        target_object = self._get_target_object(action_json)
+        fallback_policy = action_json.get("fallback_policy", "precoded")
+        legacy_control = self._get_so_arm_control(action_json)
+        fallback_joint_target = legacy_control.get("fallback_joint_target", [0, 90, -90, 0, 0, 0])
+        fallback_gripper_effort = legacy_control.get("fallback_gripper_effort", 60)
+
+        if fallback_policy == "smolvla":
+            return {
+                "type": "pick_place_request",
+                "action_id": action_json.get("action_id", "unknown"),
+                "target_object": target_object,
+                "requires_smolvla": True,
+                "requires_bhl": bool(action_json.get("requires_bhl", False)),
+                "fallback_policy": fallback_policy,
+                "reply_text": action_json.get("reply_text", "")
+            }
+
+        if fallback_policy == "inverse_kinematics":
+            ik_target = action_json.get("ik_target") or legacy_control.get("ik_target")
+            if isinstance(ik_target, dict):
                 target_xyz = ik_target.get("position_xyz", [0.3, 0, 0.2])
                 target_rpy = ik_target.get("orientation_rpy", [0, 90, 0])
                 joint_angles = apply_inverse_kinematics(target_xyz, target_rpy)
                 return {
                     "type": "joint_target",
+                    "action_id": action_json.get("action_id", "unknown"),
+                    "target_object": target_object,
                     "joint_positions_deg": joint_angles,
-                    "gripper_effort": so_arm_control.get("fallback_gripper_effort", 60)
+                    "gripper_effort": fallback_gripper_effort,
+                    "fallback_policy": fallback_policy,
                 }
 
-        elif method == "precoded":
-            return {
-                "type": "joint_target",
-                "joint_positions_deg": so_arm_control.get("fallback_joint_target", [0, 90, -90, 0, 0, 0]),
-                "gripper_effort": so_arm_control.get("fallback_gripper_effort", 60)
-            }
-
-        return None
+        return {
+            "type": "joint_target",
+            "action_id": action_json.get("action_id", "unknown"),
+            "target_object": target_object,
+            "joint_positions_deg": fallback_joint_target,
+            "gripper_effort": fallback_gripper_effort,
+            "fallback_policy": fallback_policy,
+        }
 
 
 def main(args=None):

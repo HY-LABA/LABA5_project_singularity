@@ -200,7 +200,7 @@ flowchart TB
 
 ## 6. JSON 스키마 제안 (답장 포함)
 
-핵심 목표: 텍스트 입력과 사용자 답장, 실행 판단/동작을 하나의 계약으로 통일
+핵심 목표: Brain이 발행하는 action JSON과 SO-ARM executor가 읽는 명령 기준을 하나로 맞춘다.
 
 필수 규칙:
 - `reply_text`는 항상 포함 (온라인/오프라인 공통)
@@ -214,22 +214,15 @@ flowchart TB
   "session_id": "string",
   "source": "terminal|mic",
   "network_online": true,
-  "intent": {
-    "type": "chat|pick_place|walk|stop|unknown",
-    "target_object": "string"
-  },
+  "intent": "chat|pick_place|move|stop|unknown",
+  "target_object": "string",
   "reply_text": "string",
-  "execution": {
-    "requires_smolvla": false,
-    "requires_bhl": false
-  },
+  "requires_smolvla": false,
+  "requires_bhl": false,
   "gait_cmd": "walk_forward|turn_left|stop|none",
   "state_current": "IDLE|TALKING|MANIPULATING|WALKING|EMERGENCY",
-  "safety": {
-    "emergency_stop": false,
-    "allowed": true
-  },
-  "fallback_policy": "string"
+  "safety_allowed": true,
+  "fallback_policy": "precoded|smolvla|inverse_kinematics"
 }
 ```
 
@@ -237,12 +230,18 @@ flowchart TB
 
 - `action_id`
 - `timestamp`
+- `session_id`
+- `source`
 - `network_online`
-- `intent.type`
+- `intent`
+- `target_object`
 - `reply_text`
-- `execution.requires_smolvla`
-- `execution.requires_bhl`
+- `requires_smolvla`
+- `requires_bhl`
+- `gait_cmd`
 - `state_current`
+- `safety_allowed`
+- `fallback_policy`
 
 ---
 
@@ -251,14 +250,15 @@ flowchart TB
 | 필드 | 의미 | 사용 주체 |
 |---|---|---|
 | action_id | 명령 추적 고유값 | 전 노드 |
+| session_id | 세션 추적 값 | 전 노드 |
 | network_online | 온라인/오프라인 판정 | Brain |
-| intent.type | 상위 의도 | Executor 실행 판단 |
-| intent.target_object | 집기 대상 | SmolVLA |
+| intent | 상위 의도 | Executor 실행 판단 |
+| target_object | 집기 대상 | SmolVLA |
 | reply_text | 사용자에게 보여줄 답장 | UI/터미널 |
-| execution.requires_smolvla | 팔 노드 실행 여부 | SmolVLA 노드 |
-| execution.requires_bhl | 하체 노드 실행 여부 | BHL 노드 |
+| requires_smolvla | 팔 노드 실행 여부 | SmolVLA 노드 |
+| requires_bhl | 하체 노드 실행 여부 | BHL 노드 |
 | gait_cmd | 보행 명령 | BHL 노드 |
-| safety.allowed | 현재 실행 허용 여부 | 전 노드 |
+| safety_allowed | 현재 실행 허용 여부 | 전 노드 |
 | fallback_policy | 실패 시 대응 규칙 | Brain/Executor |
 
 `reply_text` 운영 규칙:

@@ -3,15 +3,12 @@
 import rclpy
 from rclpy.node import Node
 from std_msgs.msg import String
-from sensor_msgs.msg import Image
-from cv_bridge import CvBridge
 import json
 import uuid
 from datetime import datetime
 from groq import Groq
 
 from hylion_perception import perceive_environment, pixel_to_robot_coords
-from hylion_soarm import call_lerobot_act_model, apply_inverse_kinematics
 
 class BrainNode(Node):
     def __init__(self):
@@ -19,18 +16,32 @@ class BrainNode(Node):
 
         # System prompt for LLM
         self.system_prompt = """
-You are HYlion, an intelligent robot assistant. Your task is to understand user requests and generate appropriate actions in JSON format.
+    You are HYlion, an intelligent robot assistant.
+    You must output only a valid JSON object that matches the HYlion Action schema.
 
-Available actions:
-- navigation: Move to a location
-- pick_place: Pick up or place objects (triggers SO-ARM control)
-- speak: Generate TTS response
-- observe: Look around and detect objects
+    Required top-level fields:
+    - action_id
+    - timestamp
+    - session_id
+    - source
+    - network_online
+    - intent
+    - target_object
+    - reply_text
+    - requires_smolvla
+    - requires_bhl
+    - gait_cmd
+    - state_current
+    - safety_allowed
+    - fallback_policy
 
-For pick_place actions, include so_arm_control with act_output, ik_target, and fallback options.
-
-Response format: Valid JSON only, no additional text.
-"""
+    Rules:
+    - intent must be one of chat, pick_place, move, stop, unknown.
+    - Do not output nested motion_cmd, perception, or so_arm_control blocks.
+    - For pick_place, set requires_smolvla=true, gait_cmd=stop, state_current=MANIPULATING.
+    - For non-pick_place, set requires_smolvla=false and gait_cmd=none.
+    - reply_text must always be non-empty.
+    """
 
         # Publishers
         self.action_json_pub = self.create_publisher(String, '/hylion/action_json', 10)
@@ -64,10 +75,7 @@ Response format: Valid JSON only, no additional text.
             return
 
         # Normalize to internal schema
-        action_json = self.normalize_action_json(action_json)
-
-        # Populate perception data
-        self.populate_perception_data(action_json, self.latest_detections)
+        action_json = self.normalize_action_json(action_json, user_input, self.latest_detections)
 
         # Validate and generate SO-ARM commands if needed
         issues = self.validate_action_json(action_json)
@@ -80,6 +88,9 @@ Response format: Valid JSON only, no additional text.
         # Add metadata
         action_json["action_id"] = str(uuid.uuid4())
         action_json["timestamp"] = datetime.utcnow().isoformat() + "Z"
+        action_json.setdefault("session_id", "sess_unknown")
+        action_json.setdefault("source", "mic")
+        action_json.setdefault("network_online", True)
 
         # Publish action JSON
         json_str = json.dumps(action_json)
@@ -134,10 +145,15 @@ Response format: Valid JSON only, no additional text.
     def local_reasoning(self, user_input, detections):
         user_input_lower = user_input.lower()
         action_json = {
-            "intent": "observe",
-            "state": "IDLE",
-            "tts_text": "I did not understand. Please repeat.",
-            "motion_cmd": {}
+            "intent": "unknown",
+            "target_object": "unknown",
+            "reply_text": "I did not understand. Please repeat.",
+            "requires_smolvla": False,
+            "requires_bhl": False,
+            "gait_cmd": "none",
+            "state_current": "IDLE",
+            "safety_allowed": True,
+            "fallback_policy": "precoded"
         }
 
         if "pick up" in user_input_lower or "grab" in user_input_lower or "lift" in user_input_lower:
@@ -149,65 +165,43 @@ Response format: Valid JSON only, no additional text.
 
             action_json = {
                 "intent": "pick_place",
-                "state": "MANIPULATING",
                 "target_object": target_engineered,
-                "confidence": 0.7,
-                "tts_text": f"Okay, I will pick up the {target_engineered}.",
-                "motion_cmd": {
-                    "so_arm_control": {
-                        "method": "inverse_kinematics",
-                        "ik_target": {
-                            "position_xyz": [
-                                target_detection.get("robot_x_cm", 25.0) / 100.0 if target_detection else 0.30,
-                                target_detection.get("robot_y_cm", 0.0) / 100.0 if target_detection else 0.0,
-                                target_detection.get("robot_z_cm", 30.0) / 100.0 if target_detection else 0.20
-                            ],
-                            "orientation_rpy": [0, 90, 0]
-                        },
-                        "fallback_gripper_effort": 60
-                    }
-                }
+                "reply_text": f"Okay, I will pick up the {target_engineered}.",
+                "requires_smolvla": True,
+                "requires_bhl": False,
+                "gait_cmd": "stop",
+                "state_current": "MANIPULATING",
+                "safety_allowed": True,
+                "fallback_policy": "smolvla"
             }
 
         elif "go to" in user_input_lower or "move" in user_input_lower:
             action_json = {
-                "intent": "navigation",
-                "state": "MOVING",
+                "intent": "move",
                 "target_object": "location",
-                "confidence": 0.8,
-                "tts_text": "Moving to the requested location.",
-                "motion_cmd": {}
+                "reply_text": "Moving to the requested location.",
+                "requires_smolvla": False,
+                "requires_bhl": True,
+                "gait_cmd": "walk_forward",
+                "state_current": "WALKING",
+                "safety_allowed": True,
+                "fallback_policy": "precoded"
             }
 
         else:
             action_json = {
-                "intent": "observe",
-                "state": "IDLE",
-                "tts_text": "I am observing the environment.",
-                "motion_cmd": {}
+                "intent": "chat",
+                "target_object": "unknown",
+                "reply_text": "I am observing the environment.",
+                "requires_smolvla": False,
+                "requires_bhl": False,
+                "gait_cmd": "none",
+                "state_current": "TALKING",
+                "safety_allowed": True,
+                "fallback_policy": "precoded"
             }
 
         return action_json
-
-    def populate_perception_data(self, action_json, detections):
-        if "perception" not in action_json:
-            action_json["perception"] = {"detected_objects": [], "target_position": {"x_cm": 0, "y_cm": 0, "z_cm": 0}, "approach_angle_deg": 0}
-
-        if not detections:
-            action_json["perception"]["detected_objects"] = []
-            return
-
-        for det in detections:
-            x_robot, y_robot, z_robot = pixel_to_robot_coords(det["x_pixel"], det["y_pixel"], det.get("depth_cm", 50))
-            det["robot_x_cm"] = round(x_robot, 1)
-            det["robot_y_cm"] = round(y_robot, 1)
-            det["robot_z_cm"] = round(z_robot, 1)
-
-        action_json["perception"]["detected_objects"] = detections
-
-        if action_json.get("intent") == "pick_place" and detections:
-            t = detections[0]
-            action_json["perception"]["target_position"] = {"x_cm": t["robot_x_cm"], "y_cm": t["robot_y_cm"], "z_cm": t["robot_z_cm"]}
 
     def validate_action_json(self, action_json):
         issues = []
@@ -217,63 +211,41 @@ Response format: Valid JSON only, no additional text.
         if intent == "pick_place":
             if not action_json.get("target_object") or action_json.get("target_object") == "None":
                 action_json["target_object"] = "unknown"
-                action_json["confidence"] = 0.3
-                issues.append("⚠️ target_object was None, set to 'unknown' with low confidence")
+                issues.append("⚠️ target_object was None, set to 'unknown'")
 
-        if action_json.get("state") == "MANIPULATING" and action_json.get("gait_cmd") != "stop":
+            action_json["requires_smolvla"] = True
+            action_json["requires_bhl"] = False
+            action_json["gait_cmd"] = "stop"
+            action_json["state_current"] = "MANIPULATING"
+            if not action_json.get("reply_text"):
+                action_json["reply_text"] = f"Okay, I will pick up the {action_json['target_object']}."
+
+        if action_json.get("state_current") == "MANIPULATING" and action_json.get("gait_cmd") != "stop":
             action_json["gait_cmd"] = "stop"
             issues.append("⚠️ State=MANIPULATING forces gait_cmd=stop")
 
-        motion_cmd = action_json.get("motion_cmd", {})
-
         if intent != "pick_place":
-            motion_cmd.pop("so_arm_control", None)
-            action_json["motion_cmd"] = motion_cmd
+            action_json["requires_smolvla"] = False
+            if action_json.get("state_current") not in ["EMERGENCY", "WALKING"]:
+                action_json["state_current"] = "TALKING" if intent == "chat" else "IDLE"
+            if action_json.get("gait_cmd") not in ["none", "stop", "walk_forward", "turn_left"]:
+                action_json["gait_cmd"] = "none"
             return issues
-
-        so_arm = motion_cmd.get("so_arm_control", {})
-        detected_objects = action_json.get("perception", {}).get("detected_objects", [])
-        if not detected_objects:
-            detected_obj = None
-        else:
-            detected_obj = detected_objects[0]
-
-        act_result = call_lerobot_act_model(
-            camera_frame=None,
-            language_instruction=motion_cmd.get("language_instruction", ""),
-            target_object_detection=detected_obj
-        )
-
-        if act_result:
-            so_arm["act_output"] = act_result
-            so_arm["method"] = "act_sequence"
-            issues.append("✅ ACT model generated action sequence")
-        else:
-            if so_arm.get("method") == "act_sequence":
-                so_arm["method"] = "precoded"
-                issues.append("⚠️ ACT unavailable, switched to precoded_pick fallback")
-
-            if so_arm.get("ik_target"):
-                try:
-                    target_xyz = so_arm["ik_target"].get("position_xyz", [0.3, 0, 0.2])
-                    target_rpy = so_arm["ik_target"].get("orientation_rpy", [0, 90, 0])
-                    so_arm["fallback_joint_target"] = apply_inverse_kinematics(target_xyz, target_rpy)
-                except Exception as e:
-                    issues.append(f"⚠️ IK failed: {e}")
-
-        motion_cmd["so_arm_control"] = so_arm
-        action_json["motion_cmd"] = motion_cmd
-
         return issues
 
-    def normalize_action_json(self, action_json):
+    def normalize_action_json(self, action_json, user_input=None, detections=None):
         # Convert legacy keys to unified schema
         if not isinstance(action_json, dict):
             return {
-                "intent": "observe",
-                "state": "IDLE",
-                "tts_text": "Could not parse action JSON.",
-                "motion_cmd": {}
+                "intent": "unknown",
+                "target_object": "unknown",
+                "reply_text": "Could not parse action JSON.",
+                "requires_smolvla": False,
+                "requires_bhl": False,
+                "gait_cmd": "none",
+                "state_current": "IDLE",
+                "safety_allowed": True,
+                "fallback_policy": "precoded"
             }
 
         # Legacy field mapping
@@ -286,31 +258,44 @@ Response format: Valid JSON only, no additional text.
                 elif "place" in action_low:
                     action_json["intent"] = "pick_place"
                 elif "move" in action_low or "go" in action_low:
-                    action_json["intent"] = "navigation"
+                    action_json["intent"] = "move"
                 elif "speak" in action_low or "talk" in action_low:
-                    action_json["intent"] = "speak"
+                    action_json["intent"] = "chat"
                 else:
-                    action_json["intent"] = "observe"
+                    action_json["intent"] = "unknown"
             else:
-                action_json["intent"] = "observe"
+                action_json["intent"] = "unknown"
 
         if "target_object" not in action_json:
             if "object" in action_json:
                 action_json["target_object"] = action_json.get("object")
+            elif action_json.get("intent") == "pick_place" and detections:
+                action_json["target_object"] = detections[0].get("class", "unknown")
+            else:
+                action_json["target_object"] = "unknown"
 
-        if "tts_text" not in action_json and "utterance" in action_json:
-            action_json["tts_text"] = action_json.get("utterance")
+        if "reply_text" not in action_json:
+            action_json["reply_text"] = action_json.get("tts_text") or action_json.get("utterance") or ""
 
-        if "motion_cmd" not in action_json:
-            action_json["motion_cmd"] = {}
+        if not action_json.get("reply_text"):
+            if action_json.get("intent") == "pick_place":
+                action_json["reply_text"] = f"Okay, I will pick up the {action_json.get('target_object', 'object')}."
+            elif action_json.get("intent") == "move":
+                action_json["reply_text"] = "Moving to the requested location."
+            else:
+                action_json["reply_text"] = "I am ready."
 
-        # Move top-level so_arm_control under motion_cmd if present
-        if "so_arm_control" in action_json:
-            action_json.setdefault("motion_cmd", {})["so_arm_control"] = action_json.pop("so_arm_control")
+        action_json["requires_smolvla"] = bool(action_json.get("intent") == "pick_place")
+        action_json["requires_bhl"] = bool(action_json.get("intent") == "move")
+        action_json["gait_cmd"] = action_json.get("gait_cmd", "stop" if action_json.get("intent") == "pick_place" else "none")
+        action_json["state_current"] = action_json.get("state_current", "MANIPULATING" if action_json.get("intent") == "pick_place" else "IDLE")
+        action_json["safety_allowed"] = bool(action_json.get("safety_allowed", True))
+        action_json["fallback_policy"] = action_json.get("fallback_policy", "smolvla" if action_json.get("intent") == "pick_place" else "precoded")
 
-        # Ensure so_arm_control structure exists for pick_place
-        if action_json.get("intent") == "pick_place":
-            action_json.setdefault("motion_cmd", {}).setdefault("so_arm_control", {})
+        # Remove legacy nested payloads so published JSON matches the action schema.
+        for legacy_key in ["motion_cmd", "perception", "confidence", "emotion", "state", "tts_text"]:
+            if legacy_key in action_json:
+                action_json.pop(legacy_key, None)
 
         return action_json
 
