@@ -1,0 +1,16 @@
+# Checkpoints (model weights - use Git LFS if needed)
+δ3/checkpoints/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+
+# Isaac Lab / Isaac Sim outputs
+*.log
+*.tmp
+
+# OS
+.DS_Store
+Thumbs.db

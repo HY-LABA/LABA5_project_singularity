@@ -1,0 +1,43 @@
+policy:
+  path: lerobot/smolvla_base   # 파인튜닝 후: outputs/smolvla_hylion_stage1/checkpoints/step_020000
+
+dataset:
+  repo_id: BaboGaeguri/hylion_soarm_pickplace
+  # 2팔 데이터 추가 시:
+  # repo_id: BaboGaeguri/hylion_bimanual_pickplace
+
+training:
+  batch_size: 32         # Orin: 8~16, GPU 서버: 64
+  steps: 20000           # 처음: 20000, 개선 라운드: 10000
+  save_freq: 2000
+  log_freq: 100
+  learning_rate: 1.0e-4  # SmolVLA 기본값
+
+output_dir: outputs/smolvla_hylion_stage1
+
+# 카메라 설정
+cameras:
+  OBS_IMAGE_1:           # top-down
+    device_id: 0
+    width: 512
+    height: 512
+    fps: 30
+  OBS_IMAGE_2:           # wrist (선택)
+    device_id: 1
+    width: 512
+    height: 512
+    fps: 30
+
+# SO-ARM 101 설정
+robot:
+  type: so101_follower
+  port: /dev/ttyUSB0
+  dof: 6                 # 관절 6개
+  gripper: true          # gripper 포함 → 7DOF 출력
+
+# 평가 설정
+eval:
+  n_episodes: 20
+  max_steps: 300
+  success_threshold: 0.70   # 70% 이상이면 다음 단계
+  async_inference: true
